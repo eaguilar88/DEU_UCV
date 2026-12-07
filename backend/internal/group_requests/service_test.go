@@ -3,11 +3,13 @@ package group_requests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/eaguilar88/deu/internal/email"
 	"github.com/eaguilar88/deu/internal/entities"
 	"github.com/eaguilar88/deu/internal/group_requests/mocks"
+	"github.com/eaguilar88/deu/internal/users"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"go.uber.org/zap"
@@ -23,6 +25,15 @@ func TestService_ApproveGroupRequest(t *testing.T) {
 	baseReq := entities.GroupRequest{ID: "req-1", GroupID: "1", GroupName: "Grupo Test", Status: entities.RequestStatus_UNDER_REVIEW}
 	otherApproved := entities.GroupRequest{ID: "req-2", GroupID: "1", Status: entities.RequestStatus_APPROVED}
 	otherPending := entities.GroupRequest{ID: "req-2", GroupID: "1", Status: entities.RequestStatus_UNDER_REVIEW}
+	groupContacts := []entities.Contact{
+		{Type: entities.ContactTypePhone, Value: "0212-5555555"},
+		{Type: entities.ContactTypeEmail, Value: " Grupo@Example.com "},
+	}
+	const contactEmail = "grupo@example.com"
+	const generatedEmail = "grupo_test@extension.ucv.ve"
+	withEmail := func(addr string) interface{} {
+		return mock.MatchedBy(func(u entities.User) bool { return u.Email == addr })
+	}
 
 	// runNotify mimics the repository: it runs the notification before "committing"
 	// and propagates its error, as the real transaction would roll back.
@@ -35,21 +46,85 @@ func TestService_ApproveGroupRequest(t *testing.T) {
 
 	tests := []testCase{
 		{
-			name: "last approval activates group and emails original owner",
+			name: "last approval creates the group login with its contact email and emails original owner",
 			prepare: func(repoMock *mocks.MockRepository, mailMock *mocks.MockMailClient) {
 				repoMock.EXPECT().GetGroupRequestByID(mock.Anything, "req-1").Return(baseReq, nil)
 				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
 				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
 				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
-				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", mock.AnythingOfType("entities.User"), mock.Anything).
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(groupContacts, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(contactEmail), mock.Anything).
 					RunAndReturn(func(ctx context.Context, reqID, groupID string, u entities.User, notify func() error) (int64, error) {
 						assert.NotEqual(t, "nolodire", u.Password)
 						return runNotify(ctx, reqID, groupID, u, notify)
 					})
-				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test")).
+				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test", contactEmail)).
 					Return(nil)
 			},
 			wantErr: false,
+		},
+		{
+			name: "group without email contact falls back to the generated email",
+			prepare: func(repoMock *mocks.MockRepository, mailMock *mocks.MockMailClient) {
+				repoMock.EXPECT().GetGroupRequestByID(mock.Anything, "req-1").Return(baseReq, nil)
+				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
+				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
+				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).
+					Return([]entities.Contact{{Type: entities.ContactTypePhone, Value: "0212-5555555"}}, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(generatedEmail), mock.Anything).
+					RunAndReturn(runNotify)
+				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test", generatedEmail)).
+					Return(nil)
+			},
+			wantErr: false,
+		},
+		{
+			name: "contacts lookup error falls back to the generated email",
+			prepare: func(repoMock *mocks.MockRepository, mailMock *mocks.MockMailClient) {
+				repoMock.EXPECT().GetGroupRequestByID(mock.Anything, "req-1").Return(baseReq, nil)
+				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
+				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
+				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(nil, errors.New("db error"))
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(generatedEmail), mock.Anything).
+					RunAndReturn(runNotify)
+				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test", generatedEmail)).
+					Return(nil)
+			},
+			wantErr: false,
+		},
+		{
+			name: "contact email already in use retries with the generated email",
+			prepare: func(repoMock *mocks.MockRepository, mailMock *mocks.MockMailClient) {
+				repoMock.EXPECT().GetGroupRequestByID(mock.Anything, "req-1").Return(baseReq, nil)
+				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
+				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
+				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(groupContacts, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(contactEmail), mock.Anything).
+					Return(int64(-1), fmt.Errorf("%w: duplicate key", users.ErrUserAlreadyExists)).Once()
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(generatedEmail), mock.Anything).
+					RunAndReturn(runNotify).Once()
+				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test", generatedEmail)).
+					Return(nil)
+			},
+			wantErr: false,
+		},
+		{
+			name: "fallback retry error is propagated",
+			prepare: func(repoMock *mocks.MockRepository, _ *mocks.MockMailClient) {
+				repoMock.EXPECT().GetGroupRequestByID(mock.Anything, "req-1").Return(baseReq, nil)
+				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
+				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
+				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(groupContacts, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(contactEmail), mock.Anything).
+					Return(int64(-1), fmt.Errorf("%w: duplicate key", users.ErrUserAlreadyExists)).Once()
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(generatedEmail), mock.Anything).
+					Return(int64(-1), fmt.Errorf("%w: duplicate key", users.ErrUserAlreadyExists)).Once()
+			},
+			wantErr: true,
 		},
 		{
 			name: "other request still pending only approves this request",
@@ -92,7 +167,8 @@ func TestService_ApproveGroupRequest(t *testing.T) {
 				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
 				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
 				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
-				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", mock.AnythingOfType("entities.User"), mock.Anything).
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(groupContacts, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(contactEmail), mock.Anything).
 					Return(int64(-1), errors.New("db error"))
 			},
 			wantErr: true,
@@ -104,9 +180,10 @@ func TestService_ApproveGroupRequest(t *testing.T) {
 				repoMock.EXPECT().GetGroupRequestsByGroupID(mock.Anything, "1").Return([]entities.GroupRequest{baseReq, otherApproved}, nil)
 				repoMock.EXPECT().GetGroupByID(mock.Anything, "1").Return(entities.ExtensionGroup{ID: "1", Owner: &entities.User{ID: "owner-1"}}, nil)
 				repoMock.EXPECT().GetUser(mock.Anything, "owner-1").Return(&entities.User{ID: "owner-1", Email: "owner@test.com"}, nil)
-				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", mock.AnythingOfType("entities.User"), mock.Anything).
+				repoMock.EXPECT().GetContactsByOwner(mock.Anything, "1", entities.OwnerTypeExtensionGroup).Return(groupContacts, nil)
+				repoMock.EXPECT().ApproveGroupRequestAndActivate(mock.Anything, "req-1", "1", withEmail(contactEmail), mock.Anything).
 					RunAndReturn(runNotify)
-				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test")).
+				mailMock.EXPECT().SendTemplate(mock.Anything, "owner@test.com", email.TemplateGroupAdminCredentials, credentialsFor("Grupo Test", contactEmail)).
 					Return(errors.New("smtp error"))
 			},
 			wantErr: true,
@@ -222,10 +299,10 @@ func TestService_RejectGroupRequest(t *testing.T) {
 
 // credentialsFor matches the credentials email data for a group. The password is random, so it is
 // only checked to be present.
-func credentialsFor(groupName string) interface{} {
+func credentialsFor(groupName, username string) interface{} {
 	return mock.MatchedBy(func(data email.GroupAdminCredentialsData) bool {
 		return data.GroupName == groupName &&
-			data.Username == "grupo_test@extension.ucv.ve" &&
+			data.Username == username &&
 			len(data.Password) == 12
 	})
 }

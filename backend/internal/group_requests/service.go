@@ -3,6 +3,7 @@ package group_requests
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/eaguilar88/deu/internal/email"
 	"github.com/eaguilar88/deu/internal/entities"
+	"github.com/eaguilar88/deu/internal/users"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -131,10 +133,11 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 		return err
 	}
 	cleanGroupName := strings.ToLower(strings.ReplaceAll(req.GroupName, " ", "_"))
+	generatedEmail := fmt.Sprintf("%s@extension.ucv.ve", cleanGroupName)
 
 	adminUser := entities.User{
 		CI:             fmt.Sprintf("%d", 99000000+groupIDInt),
-		Email:          fmt.Sprintf("%s@extension.ucv.ve", cleanGroupName),
+		Email:          s.groupAdminEmail(ctx, req.GroupID, generatedEmail),
 		FirstName:      "Representante",
 		LastName:       req.GroupName,
 		Password:       hashedPassword,
@@ -145,25 +148,62 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 		},
 	}
 
+	err = s.activateGroup(ctx, reqID, req, owner.Email, adminUser, rawPassword)
+	if errors.Is(err, users.ErrUserAlreadyExists) && adminUser.Email != generatedEmail {
+		// The contact email already belongs to another login (e.g. the original requester):
+		// the transaction was rolled back, so retry once with the generated email.
+		s.logger.Warn("group contact email already in use, falling back to generated group admin email",
+			zap.String("group_id", req.GroupID),
+			zap.String("contact_email", adminUser.Email),
+			zap.String("fallback_email", generatedEmail),
+		)
+		adminUser.Email = generatedEmail
+		err = s.activateGroup(ctx, reqID, req, owner.Email, adminUser, rawPassword)
+	}
+	if err != nil {
+		s.logger.Error("failed to approve group request and activate group", zap.Error(err), zap.String("group_id", req.GroupID))
+		return err
+	}
+
+	return nil
+}
+
+// activateGroup approves the request, creates adminUser as the group's login and activates the
+// group in a single transaction, emailing the credentials to ownerEmail before it commits.
+func (s *service) activateGroup(ctx context.Context, reqID string, req entities.GroupRequest, ownerEmail string, adminUser entities.User, rawPassword string) error {
 	credentials := email.GroupAdminCredentialsData{
 		GroupName: req.GroupName,
 		Username:  adminUser.Email,
 		Password:  rawPassword,
 	}
 	sendCredentials := func() error {
-		if err := s.emailClient.SendTemplate(ctx, owner.Email, email.TemplateGroupAdminCredentials, credentials); err != nil {
+		if err := s.emailClient.SendTemplate(ctx, ownerEmail, email.TemplateGroupAdminCredentials, credentials); err != nil {
 			s.logger.Error("failed to send group admin credentials email", zap.Error(err), zap.String("group_id", req.GroupID))
 			return fmt.Errorf("error sending credentials email: %w", err)
 		}
 		return nil
 	}
 
-	if _, err := s.repo.ApproveGroupRequestAndActivate(ctx, reqID, req.GroupID, adminUser, sendCredentials); err != nil {
-		s.logger.Error("failed to approve group request and activate group", zap.Error(err), zap.String("group_id", req.GroupID))
-		return err
-	}
+	_, err := s.repo.ApproveGroupRequestAndActivate(ctx, reqID, req.GroupID, adminUser, sendCredentials)
+	return err
+}
 
-	return nil
+// groupAdminEmail returns the group's contact email, normalized, to be used as its login.
+// It falls back to the generated email when the group has no usable email contact.
+func (s *service) groupAdminEmail(ctx context.Context, groupID, fallback string) string {
+	contactEmail, err := s.groupContactEmail(ctx, groupID)
+	if err == nil {
+		contactEmail = strings.ToLower(strings.TrimSpace(contactEmail))
+	}
+	if err != nil || contactEmail == "" {
+		s.logger.Warn("group has no usable contact email, using generated group admin email",
+			zap.Error(err),
+			zap.String("group_id", groupID),
+			zap.String("fallback_email", fallback),
+		)
+		return fallback
+	}
+	return contactEmail
 }
 
 // applyRenewal approves the renewal's last pending request, replacing the group's data with the
