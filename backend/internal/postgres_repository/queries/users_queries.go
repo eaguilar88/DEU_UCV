@@ -60,6 +60,16 @@ func GetUserByUsername(username string) sq.SelectBuilder {
 		Where(sq.Eq{"u.email": username})
 }
 
+// EmailInUse checks, ignoring case, whether any user (soft-deleted ones included, since the
+// column is UNIQUE) already has emailAddr.
+func EmailInUse(emailAddr string) sq.SelectBuilder {
+	return psql.Select("1").
+		From(fmt.Sprintf("%s AS u", usersTableName)).
+		Where("LOWER(u.email) = LOWER(?)", emailAddr).
+		Prefix("SELECT EXISTS (").
+		Suffix(")")
+}
+
 // GetUserCredentialsByID selects the same columns as GetUserByUsername, including the password hash.
 func GetUserCredentialsByID(userID string) sq.SelectBuilder {
 	return psql.Select("u.id", "u.email", "u.first_name", "u.last_name", "u.password").

@@ -286,12 +286,39 @@ func TestService_CreateGroup_NotifiesApprovers(t *testing.T) {
 			storageMock := mocks.NewMockStorageClient(t)
 			mailMock := mocks.NewMockMailClient(t)
 
+			repoMock.EXPECT().IsEmailInUse(mock.Anything, tt.group.Email).Return(false, nil)
 			repoMock.EXPECT().CreateGroupWithRequests(mock.Anything, tt.group, mock.Anything).Return(int64(5), nil, nil)
 			tt.prepare(repoMock, mailMock)
 
 			id, _, err := NewService(repoMock, storageMock, mailMock, 0, zap.NewNop()).CreateGroup(context.Background(), tt.group)
 			assert.NoError(t, err)
 			assert.Equal(t, int64(5), id)
+		})
+	}
+}
+
+func TestService_CreateGroup_ContactEmail(t *testing.T) {
+	group := entities.ExtensionGroup{Name: "Grupo Coral", Owner: &entities.User{ID: "10"}, Email: "coral@example.com", Faculty: []entities.Faculty{entities.FacultyCiencias}}
+	dbErr := errors.New("db down")
+
+	tests := []struct {
+		name      string
+		inUse     bool
+		lookupErr error
+		wantErr   error
+	}{
+		{name: "contact email of an existing user is rejected", inUse: true, wantErr: ErrContactEmailInUse},
+		{name: "lookup error is propagated", lookupErr: dbErr, wantErr: dbErr},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoMock := mocks.NewMockRepository(t)
+			repoMock.EXPECT().IsEmailInUse(mock.Anything, "coral@example.com").Return(tt.inUse, tt.lookupErr)
+
+			// CreateGroupWithRequests is not expected: nothing is created.
+			_, _, err := NewService(repoMock, mocks.NewMockStorageClient(t), mocks.NewMockMailClient(t), 0, zap.NewNop()).CreateGroup(context.Background(), group)
+			assert.ErrorIs(t, err, tt.wantErr)
 		})
 	}
 }

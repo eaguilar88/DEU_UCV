@@ -46,6 +46,22 @@ func (r *PostgresRepository) GetUserByUsername(ctx context.Context, username str
 	return newUserFromModel(user), nil
 }
 
+// IsEmailInUse reports whether any user already has emailAddr, ignoring case.
+func (r *PostgresRepository) IsEmailInUse(ctx context.Context, emailAddr string) (bool, error) {
+	query, args, err := queries.EmailInUse(emailAddr).ToSql()
+	if err != nil {
+		r.logger.Error("error formatting email in use query", zap.Error(err))
+		return false, fmt.Errorf("database error: %w", err)
+	}
+
+	var inUse bool
+	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&inUse); err != nil {
+		r.logger.Error("failed to check if email is in use", zap.Error(err))
+		return false, fmt.Errorf("database error: %w", err)
+	}
+	return inUse, nil
+}
+
 // GetUserCredentialsByID returns the user with its password hash.
 func (r *PostgresRepository) GetUserCredentialsByID(ctx context.Context, userID string) (*entities.User, error) {
 	query, args, err := queries.GetUserCredentialsByID(userID).ToSql()

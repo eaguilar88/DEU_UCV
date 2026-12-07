@@ -158,6 +158,8 @@ func TestMapGroupError_Renewal(t *testing.T) {
 		ErrNotGroupOwner:  http.StatusForbidden,
 		ErrRenewalNotOpen: http.StatusConflict,
 		ErrRenewalPending: http.StatusConflict,
+		// CreateGroup shares this mapping
+		ErrContactEmailInUse: http.StatusConflict,
 	}
 	for err, want := range tests {
 		got := mapGroupError(fmt.Errorf("wrapped: %w", err)).(interface{ StatusCode() int })

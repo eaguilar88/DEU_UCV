@@ -1593,12 +1593,19 @@ paths:
   /groups/requests:
     post:
       summary: Submit a new group registration request
+      description: >
+        The contact email (correo) must be a valid email that no user has yet: once the group is
+        approved it becomes the group's login.
       tags: [Groups]
       security:
         - BearerAuth: []
       responses:
         "201":
           description: Group and request created
+        "400":
+          description: Invalid payload, e.g. missing or malformed contact email (correo)
+        "409":
+          description: The contact email already belongs to a user; the group must give another one
 
   /groups/requests/{id}:
     put:
@@ -2169,10 +2176,12 @@ paths:
           schema:
             type: string
       responses:
-        "200":
-          description: Approved
+        "202":
+          description: Approved. On the last approval the group's login is created with its contact email.
         "404":
           description: Request not found
+        "409":
+          description: The group has no contact email, or it already belongs to a user; the group must give another one
 
   /admin/group-requests/{id}/reject:
     post:

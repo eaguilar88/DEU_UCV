@@ -109,6 +109,14 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 		return err
 	}
 
+	// The group logs in with the email it gave as contact: it is never generated.
+	adminEmail, err := s.groupContactEmail(ctx, req.GroupID)
+	if err != nil {
+		s.logger.Error("failed to get group contact email for its login", zap.Error(err), zap.String("group_id", req.GroupID))
+		return err
+	}
+	adminEmail = strings.ToLower(strings.TrimSpace(adminEmail))
+
 	s.logger.Info("all requests approved for group, creating group admin user and activating group",
 		zap.String("group_id", req.GroupID),
 		zap.String("original_owner_id", owner.ID),
@@ -132,12 +140,10 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 	if err != nil {
 		return err
 	}
-	cleanGroupName := strings.ToLower(strings.ReplaceAll(req.GroupName, " ", "_"))
-	generatedEmail := fmt.Sprintf("%s@extension.ucv.ve", cleanGroupName)
 
 	adminUser := entities.User{
 		CI:             fmt.Sprintf("%d", 99000000+groupIDInt),
-		Email:          s.groupAdminEmail(ctx, req.GroupID, generatedEmail),
+		Email:          adminEmail,
 		FirstName:      "Representante",
 		LastName:       req.GroupName,
 		Password:       hashedPassword,
@@ -148,62 +154,28 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 		},
 	}
 
-	err = s.activateGroup(ctx, reqID, req, owner.Email, adminUser, rawPassword)
-	if errors.Is(err, users.ErrUserAlreadyExists) && adminUser.Email != generatedEmail {
-		// The contact email already belongs to another login (e.g. the original requester):
-		// the transaction was rolled back, so retry once with the generated email.
-		s.logger.Warn("group contact email already in use, falling back to generated group admin email",
-			zap.String("group_id", req.GroupID),
-			zap.String("contact_email", adminUser.Email),
-			zap.String("fallback_email", generatedEmail),
-		)
-		adminUser.Email = generatedEmail
-		err = s.activateGroup(ctx, reqID, req, owner.Email, adminUser, rawPassword)
-	}
-	if err != nil {
-		s.logger.Error("failed to approve group request and activate group", zap.Error(err), zap.String("group_id", req.GroupID))
-		return err
-	}
-
-	return nil
-}
-
-// activateGroup approves the request, creates adminUser as the group's login and activates the
-// group in a single transaction, emailing the credentials to ownerEmail before it commits.
-func (s *service) activateGroup(ctx context.Context, reqID string, req entities.GroupRequest, ownerEmail string, adminUser entities.User, rawPassword string) error {
 	credentials := email.GroupAdminCredentialsData{
 		GroupName: req.GroupName,
 		Username:  adminUser.Email,
 		Password:  rawPassword,
 	}
 	sendCredentials := func() error {
-		if err := s.emailClient.SendTemplate(ctx, ownerEmail, email.TemplateGroupAdminCredentials, credentials); err != nil {
+		if err := s.emailClient.SendTemplate(ctx, owner.Email, email.TemplateGroupAdminCredentials, credentials); err != nil {
 			s.logger.Error("failed to send group admin credentials email", zap.Error(err), zap.String("group_id", req.GroupID))
 			return fmt.Errorf("error sending credentials email: %w", err)
 		}
 		return nil
 	}
 
-	_, err := s.repo.ApproveGroupRequestAndActivate(ctx, reqID, req.GroupID, adminUser, sendCredentials)
-	return err
-}
+	if _, err := s.repo.ApproveGroupRequestAndActivate(ctx, reqID, req.GroupID, adminUser, sendCredentials); err != nil {
+		s.logger.Error("failed to approve group request and activate group", zap.Error(err), zap.String("group_id", req.GroupID))
+		if errors.Is(err, users.ErrUserAlreadyExists) {
+			return fmt.Errorf("%w: %w", ErrGroupContactEmailInUse, err)
+		}
+		return err
+	}
 
-// groupAdminEmail returns the group's contact email, normalized, to be used as its login.
-// It falls back to the generated email when the group has no usable email contact.
-func (s *service) groupAdminEmail(ctx context.Context, groupID, fallback string) string {
-	contactEmail, err := s.groupContactEmail(ctx, groupID)
-	if err == nil {
-		contactEmail = strings.ToLower(strings.TrimSpace(contactEmail))
-	}
-	if err != nil || contactEmail == "" {
-		s.logger.Warn("group has no usable contact email, using generated group admin email",
-			zap.Error(err),
-			zap.String("group_id", groupID),
-			zap.String("fallback_email", fallback),
-		)
-		return fallback
-	}
-	return contactEmail
+	return nil
 }
 
 // applyRenewal approves the renewal's last pending request, replacing the group's data with the
@@ -304,11 +276,11 @@ func (s *service) groupContactEmail(ctx context.Context, groupID string) (string
 		return "", err
 	}
 	for _, c := range contacts {
-		if c.Type == entities.ContactTypeEmail && c.Value != "" {
+		if c.Type == entities.ContactTypeEmail && strings.TrimSpace(c.Value) != "" {
 			return c.Value, nil
 		}
 	}
-	return "", fmt.Errorf("group %s has no email contact", groupID)
+	return "", fmt.Errorf("%w: group %s", ErrGroupContactEmailMissing, groupID)
 }
 
 func (s *service) GetGroupRequestsByFaculty(ctx context.Context, faculty entities.Faculty, status string, pageScope entities.PageScope) ([]entities.GroupRequest, entities.PageScope, int, error) {
