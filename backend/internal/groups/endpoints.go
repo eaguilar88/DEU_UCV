@@ -74,6 +74,8 @@ func mapGroupError(err error) error {
 		return httperrors.NewConflict("la renovación del grupo aún no está disponible")
 	case errors.Is(err, ErrRenewalPending):
 		return httperrors.NewConflict("el grupo ya tiene una solicitud de renovación en revisión")
+	case errors.Is(err, ErrContactEmailInUse):
+		return httperrors.NewConflict("el correo de contacto ya pertenece a un usuario registrado; ingrese otro correo de contacto para el grupo")
 	}
 	return httperrors.NewInternal(err)
 }
@@ -191,7 +193,7 @@ func (h *Handler) CreateGroup(c echo.Context) error {
 
 	groupID, providerCode, err := h.svc.CreateGroup(ctx, req)
 	if err != nil {
-		return httperrors.NewInternal(err)
+		return mapGroupError(err)
 	}
 
 	return c.JSON(http.StatusCreated, CreateGroupResponse{

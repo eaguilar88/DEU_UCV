@@ -3,6 +3,7 @@ package group_requests
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/eaguilar88/deu/internal/email"
 	"github.com/eaguilar88/deu/internal/entities"
+	"github.com/eaguilar88/deu/internal/users"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -107,6 +109,14 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 		return err
 	}
 
+	// The group logs in with the email it gave as contact: it is never generated.
+	adminEmail, err := s.groupContactEmail(ctx, req.GroupID)
+	if err != nil {
+		s.logger.Error("failed to get group contact email for its login", zap.Error(err), zap.String("group_id", req.GroupID))
+		return err
+	}
+	adminEmail = strings.ToLower(strings.TrimSpace(adminEmail))
+
 	s.logger.Info("all requests approved for group, creating group admin user and activating group",
 		zap.String("group_id", req.GroupID),
 		zap.String("original_owner_id", owner.ID),
@@ -130,11 +140,10 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 	if err != nil {
 		return err
 	}
-	cleanGroupName := strings.ToLower(strings.ReplaceAll(req.GroupName, " ", "_"))
 
 	adminUser := entities.User{
 		CI:             fmt.Sprintf("%d", 99000000+groupIDInt),
-		Email:          fmt.Sprintf("%s@extension.ucv.ve", cleanGroupName),
+		Email:          adminEmail,
 		FirstName:      "Representante",
 		LastName:       req.GroupName,
 		Password:       hashedPassword,
@@ -160,6 +169,9 @@ func (s *service) ApproveGroupRequest(ctx context.Context, reqID string) error {
 
 	if _, err := s.repo.ApproveGroupRequestAndActivate(ctx, reqID, req.GroupID, adminUser, sendCredentials); err != nil {
 		s.logger.Error("failed to approve group request and activate group", zap.Error(err), zap.String("group_id", req.GroupID))
+		if errors.Is(err, users.ErrUserAlreadyExists) {
+			return fmt.Errorf("%w: %w", ErrGroupContactEmailInUse, err)
+		}
 		return err
 	}
 
@@ -264,11 +276,11 @@ func (s *service) groupContactEmail(ctx context.Context, groupID string) (string
 		return "", err
 	}
 	for _, c := range contacts {
-		if c.Type == entities.ContactTypeEmail && c.Value != "" {
+		if c.Type == entities.ContactTypeEmail && strings.TrimSpace(c.Value) != "" {
 			return c.Value, nil
 		}
 	}
-	return "", fmt.Errorf("group %s has no email contact", groupID)
+	return "", fmt.Errorf("%w: group %s", ErrGroupContactEmailMissing, groupID)
 }
 
 func (s *service) GetGroupRequestsByFaculty(ctx context.Context, faculty entities.Faculty, status string, pageScope entities.PageScope) ([]entities.GroupRequest, entities.PageScope, int, error) {

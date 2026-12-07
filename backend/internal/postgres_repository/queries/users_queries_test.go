@@ -53,3 +53,10 @@ func TestGetUserByID_DateOfBirthFormat(t *testing.T) {
 	assert.Contains(t, sql, "TO_CHAR(u.date_of_birth, 'YYYY-MM-DD')")
 	assert.Equal(t, []any{entities.ProviderStatusActive, "7"}, args)
 }
+
+func TestEmailInUse(t *testing.T) {
+	sql, args, err := EmailInUse("Grupo@Example.com").ToSql()
+	require.NoError(t, err)
+	assert.Equal(t, "SELECT EXISTS ( SELECT 1 FROM deu.users AS u WHERE LOWER(u.email) = LOWER($1) )", sql)
+	assert.Equal(t, []any{"Grupo@Example.com"}, args)
+}

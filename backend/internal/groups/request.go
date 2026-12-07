@@ -26,7 +26,7 @@ type CreateGroupRequest struct {
 	Objective           string           `validate:"required" form:"objetivo"`
 	Location            string           `form:"ubicacion"`
 	Members             []GroupMemberDTO `form:"miembros" validate:"dive"`
-	Email               string           `form:"correo" validate:"required"`
+	Email               string           `form:"correo" validate:"required,email"`
 	Phone               string           `form:"telefono"`
 }
 

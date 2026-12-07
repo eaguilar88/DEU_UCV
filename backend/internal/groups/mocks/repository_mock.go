@@ -867,6 +867,72 @@ func (_c *MockRepository_GetRandomActiveGroups_Call) RunAndReturn(run func(ctx c
 	return _c
 }
 
+// IsEmailInUse provides a mock function for the type MockRepository
+func (_mock *MockRepository) IsEmailInUse(ctx context.Context, emailAddr string) (bool, error) {
+	ret := _mock.Called(ctx, emailAddr)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IsEmailInUse")
+	}
+
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (bool, error)); ok {
+		return returnFunc(ctx, emailAddr)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) bool); ok {
+		r0 = returnFunc(ctx, emailAddr)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, emailAddr)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRepository_IsEmailInUse_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsEmailInUse'
+type MockRepository_IsEmailInUse_Call struct {
+	*mock.Call
+}
+
+// IsEmailInUse is a helper method to define mock.On call
+//   - ctx context.Context
+//   - emailAddr string
+func (_e *MockRepository_Expecter) IsEmailInUse(ctx any, emailAddr any) *MockRepository_IsEmailInUse_Call {
+	return &MockRepository_IsEmailInUse_Call{Call: _e.mock.On("IsEmailInUse", ctx, emailAddr)}
+}
+
+func (_c *MockRepository_IsEmailInUse_Call) Run(run func(ctx context.Context, emailAddr string)) *MockRepository_IsEmailInUse_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRepository_IsEmailInUse_Call) Return(b bool, err error) *MockRepository_IsEmailInUse_Call {
+	_c.Call.Return(b, err)
+	return _c
+}
+
+func (_c *MockRepository_IsEmailInUse_Call) RunAndReturn(run func(ctx context.Context, emailAddr string) (bool, error)) *MockRepository_IsEmailInUse_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SaveFilesToDB provides a mock function for the type MockRepository
 func (_mock *MockRepository) SaveFilesToDB(ctx context.Context, file []*entities.File) error {
 	ret := _mock.Called(ctx, file)

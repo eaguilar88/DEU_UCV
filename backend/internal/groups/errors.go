@@ -12,4 +12,7 @@ var (
 	ErrRenewalNotOpen = errors.New("group renewal is not open yet")
 	// ErrRenewalPending is returned when the group already has a renewal under review.
 	ErrRenewalPending = errors.New("group already has a renewal under review")
+	// ErrContactEmailInUse is returned when the group's contact email, which becomes its login
+	// once approved, already belongs to a user.
+	ErrContactEmailInUse = errors.New("group contact email already belongs to a user")
 )

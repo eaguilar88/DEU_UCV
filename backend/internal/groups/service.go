@@ -39,6 +39,9 @@ type Repository interface {
 	// Approvers notified of a new group request
 	GetFacultyCoordinatorEmails(ctx context.Context, faculty entities.Faculty) ([]string, error)
 	GetDEUAdminEmails(ctx context.Context) ([]string, error)
+
+	// The contact email becomes the group's login once approved, so it must not belong to a user
+	IsEmailInUse(ctx context.Context, emailAddr string) (bool, error)
 }
 
 // MailClient defines the email sending operations required by the groups service.
@@ -258,6 +261,19 @@ func (s *service) enrichMemberFiles(ctx context.Context, members []entities.Grou
 
 func (s *service) CreateGroup(ctx context.Context, group entities.ExtensionGroup) (int64, string, error) {
 	userID := group.Owner.ID
+
+	inUse, err := s.repo.IsEmailInUse(ctx, group.Email)
+	if err != nil {
+		s.log.Error("failed to check group contact email",
+			zap.Error(err),
+			zap.String("group_name", group.Name),
+		)
+		return -1, "", fmt.Errorf("failed to check group contact email: %w", err)
+	}
+	if inUse {
+		return -1, "", ErrContactEmailInUse
+	}
+
 	providerCode, err := entities.GenerateProviderCode(entities.GroupProviderType)
 	if err != nil {
 		s.log.Error("failed to generate provider code",

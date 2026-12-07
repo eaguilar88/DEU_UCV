@@ -2,6 +2,7 @@ package group_requests_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +74,45 @@ func TestHandler_RejectGroupRequest(t *testing.T) {
 			c.SetParamValues("7")
 
 			err := group_requests.NewHandler(svc, zap.NewNop()).RejectGroupRequest(c)
+			if tt.wantStatus == 0 {
+				assert.NoError(t, err)
+				assert.Equal(t, http.StatusAccepted, rec.Code)
+				return
+			}
+			var customErr httperrors.CustomError
+			if assert.True(t, errors.As(err, &customErr), "expected CustomError, got %v", err) {
+				assert.Equal(t, tt.wantStatus, customErr.StatusCode())
+			}
+		})
+	}
+}
+
+func TestHandler_ApproveGroupRequest_ContactEmailErrors(t *testing.T) {
+	tests := []struct {
+		name       string
+		svcErr     error
+		wantStatus int // 0 means no error
+	}{
+		{name: "approved returns 202"},
+		{name: "request not found returns 404", svcErr: group_requests.ErrGroupRequestNotFound, wantStatus: http.StatusNotFound},
+		{name: "missing contact email returns 409", svcErr: group_requests.ErrGroupContactEmailMissing, wantStatus: http.StatusConflict},
+		{name: "contact email in use returns 409", svcErr: fmt.Errorf("%w: duplicate", group_requests.ErrGroupContactEmailInUse), wantStatus: http.StatusConflict},
+		{name: "unexpected error returns 500", svcErr: errors.New("db down"), wantStatus: http.StatusInternalServerError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := mocks.NewMockService(t)
+			svc.EXPECT().ApproveGroupRequest(mock.Anything, "7").Return(tt.svcErr)
+
+			e := echo.New()
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+			c.SetParamNames("id")
+			c.SetParamValues("7")
+
+			err := group_requests.NewHandler(svc, zap.NewNop()).ApproveGroupRequest(c)
 			if tt.wantStatus == 0 {
 				assert.NoError(t, err)
 				assert.Equal(t, http.StatusAccepted, rec.Code)

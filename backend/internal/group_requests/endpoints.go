@@ -50,8 +50,13 @@ func (h *Handler) ApproveGroupRequest(c echo.Context) error {
 	}
 
 	if err := h.svc.ApproveGroupRequest(ctx, reqID); err != nil {
-		if errors.Is(err, ErrGroupRequestNotFound) {
+		switch {
+		case errors.Is(err, ErrGroupRequestNotFound):
 			return httperrors.NewNotFound("group request not found")
+		case errors.Is(err, ErrGroupContactEmailMissing):
+			return httperrors.NewConflict("el grupo no tiene correo de contacto; debe agregar uno para poder aprobarlo")
+		case errors.Is(err, ErrGroupContactEmailInUse):
+			return httperrors.NewConflict("el correo de contacto del grupo ya pertenece a un usuario registrado; el grupo debe agregar otro correo de contacto")
 		}
 		return httperrors.NewInternal(err)
 	}
